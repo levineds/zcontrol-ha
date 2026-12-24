@@ -74,6 +74,20 @@ class ZControlCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     device["locationName"] = location_name
                     device["locationID"] = location.get("locationID")
                     device["locationHasFault"] = location.get("locationHasFault", False)
+                    details: dict[str, Any] = {}
+                    try:
+                        status_rows = await self.client.get_device_status(device_id)
+                        if isinstance(status_rows, list):
+                            for row in status_rows:
+                                if isinstance(row, dict) and row.get("description"):
+                                    details[row["description"]] = row.get("value")
+                    except ZControlApiError as detail_err:
+                        _LOGGER.debug(
+                            "Could not fetch detailed status for %s: %s",
+                            device_id,
+                            detail_err,
+                        )
+                    device["status_details"] = details
                     devices[device_id] = device
 
         return {
@@ -105,3 +119,10 @@ class ZControlCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if status.get("statusName") == status_name:
                 return status
         return None
+
+    def get_device_detail(self, device_id: str, description: str) -> Any:
+        """Get a detailed telemetry value returned by get_device_status()."""
+        device = self.get_device(device_id)
+        if device is None:
+            return None
+        return device.get("status_details", {}).get(description)

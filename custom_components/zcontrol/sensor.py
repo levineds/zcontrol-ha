@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from zoneinfo import ZoneInfo
 import logging
+import re
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -13,8 +14,12 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import SIGNAL_STRENGTH_DECIBELS_MILLIWATT
+from homeassistant.const import (
+    SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
+    UnitOfElectricCurrent,
+    UnitOfElectricPotential,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -25,6 +30,21 @@ from .const import DOMAIN
 from .coordinator import ZControlCoordinator
 
 _LOGGER = logging.getLogger(__name__)
+
+_NUM_RE = re.compile(r"[-+]?\d*\.?\d+")
+
+
+def _parse_num(raw: Any) -> float | None:
+    """Extract numeric value from strings such as '13.25 V' or '7 Mins'."""
+    if raw is None:
+        return None
+    match = _NUM_RE.search(str(raw))
+    if not match:
+        return None
+    try:
+        return float(match.group(0))
+    except ValueError:
+        return None
 
 
 SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
@@ -55,6 +75,73 @@ SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
     ),
 )
 
+DETAIL_SENSOR_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="battery_voltage",
+        name="Battery Voltage",
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricPotential.VOLT,
+        entity_registry_enabled_default=True,
+    ),
+    SensorEntityDescription(
+        key="battery_current",
+        name="Battery Current",
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        entity_registry_enabled_default=True,
+    ),
+    SensorEntityDescription(
+        key="dc_pump_current",
+        name="DC Pump Current",
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=SensorStateClass.MEASUREMENT,
+        native_unit_of_measurement=UnitOfElectricCurrent.AMPERE,
+        entity_registry_enabled_default=True,
+    ),
+    SensorEntityDescription(
+        key="operational_float_count",
+        name="Operational Float Count",
+        icon="mdi:counter",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_registry_enabled_default=True,
+    ),
+    SensorEntityDescription(
+        key="high_water_float_count",
+        name="High Water Float Count",
+        icon="mdi:waves-arrow-up",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        entity_registry_enabled_default=True,
+    ),
+    SensorEntityDescription(
+        key="pump_runtime_min",
+        name="Pump Runtime",
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        entity_registry_enabled_default=True,
+    ),
+    SensorEntityDescription(
+        key="system_runtime_min",
+        name="System Runtime",
+        device_class=SensorDeviceClass.DURATION,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        entity_registry_enabled_default=True,
+    ),
+)
+
+_DETAIL_KEYS: dict[str, tuple[str, bool]] = {
+    "battery_voltage": ("Battery Voltage", False),
+    "battery_current": ("Battery Current", False),
+    "dc_pump_current": ("DC Pump Current", False),
+    "operational_float_count": ("Operational Float Count", True),
+    "high_water_float_count": ("High Water Float Count", True),
+    "pump_runtime_min": ("Pump Runtime", True),
+    "system_runtime_min": ("System Run Time", True),
+}
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -77,6 +164,19 @@ async def async_setup_entry(
                 )
             )
 
+        status_details = device.get("status_details", {})
+        for description in DETAIL_SENSOR_DESCRIPTIONS:
+            label, _ = _DETAIL_KEYS[description.key]
+            if label in status_details:
+                entities.append(
+                    ZControlSensor(
+                        coordinator=coordinator,
+                        device_id=device_id,
+                        device=device,
+                        description=description,
+                    )
+                )
+
     async_add_entities(entities)
 
 
@@ -98,9 +198,8 @@ class ZControlSensor(CoordinatorEntity[ZControlCoordinator], SensorEntity):
         self._device_id = device_id
         self._attr_unique_id = f"{device_id}_{description.key}"
 
-        # Device info for grouping entities
         device_name = device.get("deviceName")
-        if not device_name:  # Handle empty string or None
+        if not device_name:
             device_name = f"Z-Control {device_id}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, device_id)},
@@ -131,7 +230,6 @@ class ZControlSensor(CoordinatorEntity[ZControlCoordinator], SensorEntity):
         key = self.entity_description.key
 
         if key == "wifi_signal":
-            # Get from deviceClass in first status entry
             status_list = device.get("deviceStatusList", [])
             if status_list:
                 device_class = status_list[0].get("deviceClass", {})
@@ -142,19 +240,15 @@ class ZControlSensor(CoordinatorEntity[ZControlCoordinator], SensorEntity):
             return device.get("alarmCount", 0)
 
         if key == "last_heartbeat":
-            # Parse the heartbeat timestamp
             heartbeat = device.get("lastHeartbeat")
             if heartbeat:
-                # Try different formats
                 for fmt in [
-                    "%m-%d-%Y %I:%M:%S %p",  # "01-20-2026 6:20:41 PM"
-                    "%Y-%m-%dT%H:%M:%S",      # ISO format
-                    "%Y-%m-%dT%H:%M:%S.%f",   # ISO with microseconds
+                    "%m-%d-%Y %I:%M:%S %p",
+                    "%Y-%m-%dT%H:%M:%S",
+                    "%Y-%m-%dT%H:%M:%S.%f",
                 ]:
                     try:
                         dt = datetime.strptime(heartbeat, fmt)
-                        # API returns time in user's local timezone (from their account settings)
-                        # Use HA's configured timezone
                         tz = ZoneInfo(self.coordinator.hass.config.time_zone)
                         return dt.replace(tzinfo=tz)
                     except ValueError:
@@ -163,5 +257,12 @@ class ZControlSensor(CoordinatorEntity[ZControlCoordinator], SensorEntity):
 
         if key == "firmware":
             return device.get("firmwareVersion")
+
+        if key in _DETAIL_KEYS:
+            label, is_int = _DETAIL_KEYS[key]
+            val = _parse_num(self.coordinator.get_device_detail(self._device_id, label))
+            if val is None:
+                return None
+            return int(val) if is_int else val
 
         return None
