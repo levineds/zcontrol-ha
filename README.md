@@ -20,6 +20,14 @@ This integration connects to the Z-Control cloud service (zcontrolcloud.com) to 
   - Alarm count
   - Last heartbeat timestamp
   - Firmware version
+  - Detailed battery-backup telemetry (when reported by the device, e.g. Aquanot Fit 508):
+    - Battery Voltage (V)
+    - Battery Current (A)
+    - DC Pump Current (A)
+    - Operational Float Count
+    - High Water Float Count
+    - Pump Runtime (min)
+    - System Runtime (min)
 
 - **Buttons**: Device controls
   - Silence Alarm
